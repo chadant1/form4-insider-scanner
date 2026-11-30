@@ -40,7 +40,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 
 APP_NAME = "SEC Form 4 Insider Scanner"
-APP_VERSION = "1.5.2"
+APP_VERSION = "1.6.0"
 
 SEC_WWW = "https://www.sec.gov"
 SEC_DATA = "https://data.sec.gov"
@@ -1341,6 +1341,25 @@ def cluster_key(record: dict, code: str) -> str:
     return f"{record.get('issuer_cik') or record.get('ticker', '')}|{code}"
 
 
+def cluster_member(rec: dict, cand: dict, code: str, disc: bool, shares: float, value: float) -> dict:
+    """Light summary of one insider's trade in a cluster, kept even when the trade is too small or the
+    role isn't selected, so the Cluster view can list everyone who bought."""
+    roles: set = set()
+    for o in rec["owners"]:
+        roles |= owner_roles(o)
+    role = ", ".join(r for r in ROLE_ORDER if r in roles) or (
+        "Officer" if any(o.get("off") for o in rec["owners"]) else "Other")
+    dates = sorted({t.get("date", "") for t in rec.get("txns", [])
+                    if t.get("t") == "N" and t.get("code") == code and t.get("date")})
+    return {"acc": rec["acc"], "filing_date": rec.get("filing_date") or cand.get("date", ""),
+            "ticker": rec.get("ticker") or cand.get("ticker", "") or "", "company": rec.get("issuer_name", ""),
+            "insider": "; ".join(o["name"] for o in rec["owners"] if o.get("name")),
+            "title": "; ".join(t for t in (owner_title_text(o) for o in rec["owners"]) if t),
+            "role": role, "roles": sorted(roles), "shares": shares, "value": value,
+            "price": (value / shares) if shares else 0.0, "disc": disc, "trade_dates": ", ".join(dates),
+            "link": sec_links(rec, cand.get("path_cik", ""))[0]}
+
+
 def issuer_matches(record: dict, cand: dict) -> bool:
     want = cand.get("issuer_cik")
     return not (want and record.get("issuer_cik") and str(want) != str(record["issuer_cik"]))
@@ -2014,6 +2033,8 @@ class Scanner:
                     self._dups_new[rec["acc"]] = first[0]
                     continue
             entry["accs"][rec["acc"]] = (sh_all, v_all, sh_disc, v_disc)
+            if code == "P":
+                entry.setdefault("members", {})[rec["acc"]] = cluster_member(rec, cand, code, disc, sh_all, v_all)
             entry["all"].add(who)
             if disc:
                 entry["disc"].add(who)
@@ -2031,6 +2052,10 @@ class Scanner:
                 # (insiders, insiders excl. 10b5-1, shares, $, shares excl. 10b5-1, $ excl. 10b5-1)
                 out[k] = (len(e["all"]), len(e["disc"]), tot[0], tot[1], tot[2], tot[3])
             self.post("clusters", out)
+            members = {k: list(self.clusters[k]["members"].values()) for k in self._changed
+                       if self.clusters[k].get("members")}
+            if members:
+                self.post("cluster_members", members)
             self._changed = set()
 
     # -- main loop ---------------------------------------------------------
@@ -3058,6 +3083,8 @@ def run_gui() -> None:
             self.order: list[str] = []            # all iids in current sort order
             self.clusters: dict[str, tuple] = {}  # cluster_key -> (all, discretionary)
             self.by_cluster: dict[str, list] = {} # cluster_key -> [iid]
+            self.cluster_members: dict[str, list] = {}  # cluster_key -> every buyer (even filtered out)
+            self._member_links: dict[str, str] = {}     # greyed member row iid -> SEC link
             self.by_acc: dict[str, list] = {}     # accession -> [iid] (buy rows, for history updates)
             self.by_acc_all: dict[str, list] = {} # accession -> [iid] (all rows)
             self.sort_key, self.sort_desc = None, False
@@ -3113,6 +3140,7 @@ def run_gui() -> None:
             linespace = tkfont.Font(family=base[0], size=base[1]).metrics("linespace")
             self.row_height = max(24, int(linespace * 1.6))
             self.bold_font = tkfont.Font(family=base[0], size=base[1], weight="bold")
+            self.italic_font = tkfont.Font(family=base[0], size=base[1], slant="italic")
             self.title_font = tkfont.Font(family=base[0], size=17, weight="bold")
             self.card_value_font = tkfont.Font(family=base[0], size=16, weight="bold")
             self.card_label_font = tkfont.Font(family=base[0], size=9)
@@ -3236,6 +3264,7 @@ def run_gui() -> None:
             tree.tag_configure("good", foreground=T["good"])
             tree.tag_configure("bad", foreground=T["bad"])
             tree.tag_configure("dim", foreground=T["muted"])
+            tree.tag_configure("filtered", background=T["tree"], foreground=T["muted"], font=self.italic_font)
             tree.tag_configure("up", foreground=T["good"])
             tree.tag_configure("down", foreground=T["bad"])
 
@@ -3295,6 +3324,7 @@ def run_gui() -> None:
             pm = tk.Menu(m, tearoff=0)
             pm.add_command(label="★  True Insider Buying", command=self.apply_preset)
             pm.add_command(label="▼  Significant Insider Selling", command=self.apply_sell_preset)
+            pm.add_command(label="⚖  Lawyers Buying & Selling", command=self.apply_legal_preset)
             m.add_cascade(label="Presets", menu=pm)
             vm = tk.Menu(m, tearoff=0)
             self.view_var = tk.StringVar(value=self.settings.get("view", "all"))
@@ -3360,6 +3390,7 @@ def run_gui() -> None:
             ttk.Button(right, text="Export CSV", style="Header.TButton", command=self.export_csv).pack(side="right", padx=(6, 0))
             ttk.Button(right, text="Back-test", style="Header.TButton", command=self.show_backtest).pack(side="right", padx=(6, 0))
             ttk.Button(right, text="Track Record", style="Header.TButton", command=self.show_track_record).pack(side="right", padx=(6, 0))
+            ttk.Button(right, text="⚖  Lawyers", style="Header.TButton", command=self.apply_legal_preset).pack(side="right", padx=(6, 0))
             ttk.Button(right, text="▼  Insider Selling", style="Header.TButton", command=self.apply_sell_preset).pack(side="right", padx=(6, 0))
             ttk.Button(right, text="★  Insider Buying", style="HeaderAccent.TButton", command=self.apply_preset).pack(side="right", padx=(6, 0))
 
@@ -3642,8 +3673,47 @@ def run_gui() -> None:
             self.status_var.set("Selling preset: open-market sales ≥ $250k, 30 days, 25%+ of the holding, no 10b5-1 "
                                 "plans, no explained or exercise-and-sell sales, no routine sellers. Click Start Scan.")
 
+        def apply_legal_preset(self):
+            """Every open-market buy and sale by legal officers (general counsel, chief legal officer) over the
+            last 90 days, with the usual size, cluster, stake and pattern filters removed: lawyers trade rarely
+            and in small amounts, so any discretionary trade by one is worth a look."""
+            self.range_var.set("Custom Range")
+            self._on_range_change()
+            today = dt.date.today()
+            self.from_var.set((today - dt.timedelta(days=90)).isoformat())
+            self.to_var.set(today.isoformat())
+            for role, v in self.role_vars.items():
+                v.set(role == ROLE_LEGAL)
+            for c, v in self.code_vars.items():
+                v.set(c in ("P", "S"))
+            self.min_var.set("0")
+            self.combine_var.set(True)
+            self.amend_var.set(False)
+            self.excl_plan_var.set(False)
+            self.cluster_only_var.set(False)
+            self.min_stake_var.set("0")
+            self.min_sold_var.set("0")
+            self.excl_explained_var.set(False)
+            self.history_var.set(True)
+            self.hide_routine_var.set(False)
+            self.hide_sold_var.set(False)
+            self.excl_offer_var.set(False)
+            self.excl_entity_var.set(False)
+            self.hide_dups_var.set(True)
+            self.min_score_var.set("0")
+            self.max_mcap_var.set("")
+            self.min_price_var.set("0")
+            self.min_dvol_var.set("0")
+            self.view_var.set("all")
+            self._user_sorted = False
+            self._view_changed()
+            self.status_var.set("Lawyers preset: every open-market buy and sale by a general counsel or chief legal "
+                                "officer in the last 90 days, any size, no other filters. 10b5-1 plan and explained "
+                                "trades stay in but score low. Click Start Scan.")
+
         def apply_preset(self):
             """Settings that isolate the kind of insider buying research links to returns."""
+
             self.range_var.set("Last 30 Days")
             self._on_range_change()
             for v in self.role_vars.values():
@@ -3725,7 +3795,8 @@ def run_gui() -> None:
             self.summary_var = tk.StringVar(value="No results yet.")
             ttk.Label(f, textvariable=self.summary_var).pack(side="left")
             ttk.Label(f, text="Bold green = cluster buy  •  Bold red = strong sell warning  •  Orange = sold since / "
-                             "offering  •  Grey = routine  •  Double-click = open filing  •  Right-click = more",
+                             "offering  •  Grey = routine  •  Grey italic = in the cluster, hidden by your filters  •  "
+                             "Double-click = open filing",
                       style="Hint.TLabel").pack(side="right")
 
         # header tooltips ---------------------------------------------------
@@ -3930,6 +4001,10 @@ def run_gui() -> None:
                 done, total = payload
                 self.progress.config(mode="determinate", maximum=max(1, total), value=done)
                 self.status_var.set(f"Checking company size, insider activity & prices: {done:,} of {total:,} companies...")
+            elif kind == "cluster_members":
+                self.cluster_members.update(payload)
+                if self.view_var.get() == "clusters":
+                    self._schedule_view()
             elif kind == "clusters":
                 self.clusters.update(payload)
                 for key in payload:
@@ -4073,54 +4148,89 @@ def run_gui() -> None:
                 r["score"], r["score_why"] = rate_row(r)
 
         def _visible(self, r: dict) -> bool:
+            return not self._hide_reason(r)
+
+        def _hide_reason(self, r: dict) -> str:
+            """Why the current filters hide this row ("" = shown)."""
             if self.only_ticker and r["ticker"] != self.only_ticker:
-                return False
+                return "Other ticker"
             if self.excl_plan_var.get() and r.get("plan"):
-                return False
+                return "10b5-1 plan"
             if self.cluster_only_var.get() and r["cluster"] < self._cluster_min():
-                return False
+                return "Cluster too small"
             if self.hide_routine_var.get() and r.get("pattern_kind") in ("routine", "regular"):
-                return False
+                return "Routine buyer" if r["code"] == "P" else "Routine seller"
             if self.hide_sold_var.get() and r.get("sold_kind") == "sold":
-                return False
+                return "Sold since"
             if self.excl_offer_var.get() and r.get("offering"):
-                return False
+                return "Offering purchase"
             if self.excl_entity_var.get() and r.get("entity") and r["code"] == "P":
-                return False
+                return "Fund / company buyer"
             min_score = int(self.min_score_var.get() or 0) if self.min_score_var.get().isdigit() else 0
             if min_score and r["code"] in ("P", "S") and (r.get("score") or 0) < min_score:
-                return False
+                return f"Score under {min_score}"
             if self.max_mcap_var.get().isdigit() and r.get("mcap") and r["mcap"] > int(self.max_mcap_var.get()) * 1e6:
-                return False
+                return "Market cap over max"
             if self.hide_dups_var.get() and r.get("dup_of"):
-                return False
+                return "Duplicate filing"
             if r["code"] == "S":
                 ms = self.min_sold_var.get()
                 if ms.isdigit() and int(ms) > 0 and (r.get("stake") is None or r["stake"] > -int(ms)):
-                    return False
+                    return f"Sold under {ms}% of holding"
                 if self.excl_explained_var.get() and (r.get("explained") or r.get("exercise_sell")):
-                    return False
+                    return "Explained sale"
             q = (self.search_var.get() or "").strip().lower() if hasattr(self, "search_var") else ""
             if q and q not in f"{r['ticker']} {r['company']} {r['insider']} {r['title']}".lower():
-                return False
+                return "Doesn't match search"
             try:
                 mp = float(self.min_price_var.get() or 0)
             except ValueError:
                 mp = 0
             if mp and r.get("last_close") is not None and r["last_close"] < mp:
-                return False
+                return f"Price under ${mp:g}"
             if self.min_dvol_var.get().isdigit() and r.get("dollar_vol") is not None \
                     and r["dollar_vol"] < int(self.min_dvol_var.get()) * 1000:
-                return False
+                return "Thinly traded"
             try:
                 min_stake = float(self.min_stake_var.get() or 0)
             except ValueError:
                 min_stake = 0
             if min_stake > 0 and r["code"] == "P":
                 stake = r.get("stake")
-                if stake is None or stake < min_stake:
-                    return False
-            return True
+                if stake is None:
+                    return "Stake change unknown"
+                if stake < min_stake:
+                    return f"Stake +{stake:.0f}% (under {min_stake:g}%)"
+            return ""
+
+        def _member_row(self, m: dict) -> tuple[tuple, str]:
+            """Values and reason for a cluster buyer who isn't among the rows shown."""
+            for iid in self.by_acc_all.get(m["acc"], []):
+                r = self.rows.get(iid)
+                if r and r["code"] == "P":            # scanned, but hidden by a view filter
+                    vals = list(self.tree.item(iid, "values"))
+                    reason = self._hide_reason(r) or "Hidden by your filters"
+                    vals[COL_KEYS.index("flags")] = f"Hidden: {reason}"
+                    return tuple(vals), reason
+            try:
+                min_v = float(self.min_var.get() or 0)
+            except ValueError:
+                min_v = 0
+            roles = {rv for rv, v in self.role_vars.items() if v.get()}
+            if not m["disc"]:
+                reason = "10b5-1 plan or offering"
+            elif m["value"] < min_v:
+                reason = f"Under your {fmt_money(min_v)} minimum"
+            elif roles and not roles & set(m.get("roles", [])):
+                reason = "Role not selected"
+            else:
+                reason = "Not in results"
+            d = {k: "" for k in COL_KEYS}
+            d.update(filing_date=m["filing_date"], ticker=m["ticker"], company=m["company"], insider=m["insider"],
+                     role=m["role"], title=m["title"], side="Buy", shares=f"{m['shares']:,.0f}",
+                     price=f"${m['price']:,.2f}" if m["price"] else "", value=fmt_money(m["value"]),
+                     flags=f"Hidden: {reason}", link=m["link"])
+            return tuple(d[k] for k in COL_KEYS), reason
 
         def _view_changed(self):
             for iid in self.rows:
@@ -4136,8 +4246,13 @@ def run_gui() -> None:
             tree, R = self.tree, self.rows
             for g in self._groups:                       # take rows out of old groups, then drop the groups
                 kids = tree.get_children(g)
-                if kids:
-                    tree.detach(*kids)
+                real = [k for k in kids if k in R]
+                if real:
+                    tree.detach(*real)
+                extra = [k for k in kids if k not in R]  # greyed cluster members: rebuilt below
+                if extra:
+                    tree.delete(*extra)
+            self._member_links = {}
             if self._groups:
                 tree.delete(*self._groups)
             self._groups = []
@@ -4189,6 +4304,16 @@ def run_gui() -> None:
                         groups[k], key=lambda i: (score(i), R[i]["value"]), reverse=True)
                     for j, i in enumerate(kids):
                         tree.move(i, gid, j)
+                    if mode == "clusters":             # everyone else in the cluster, greyed
+                        shown = {R[i]["acc"] for i in kids}
+                        excl = self.excl_plan_var.get()
+                        others = [m for m in self.cluster_members.get(k, [])
+                                  if m["acc"] not in shown and (m["disc"] or not excl)]
+                        for j, m in enumerate(sorted(others, key=lambda m: -m["value"])):
+                            mid = f"m:{n}:{j}"
+                            vals, _reason = self._member_row(m)
+                            tree.insert(gid, "end", iid=mid, values=vals, tags=("filtered",))
+                            self._member_links[mid] = m["link"]
             self._update_summary()
 
         def _group_summary(self, mode: str, iids: list) -> dict:
@@ -4206,7 +4331,7 @@ def run_gui() -> None:
             d["shares"] = f"{sum(r['shares'] for r in rows):,.0f}"
             if mode == "clusters":
                 d.update(ticker=first["ticker"], company=first["company"], score=best_b if best_b is not None else "",
-                         insider=(f"{first['cluster']} insiders buying" + (f" ({len(insiders)} shown)"
+                         insider=(f"{first['cluster']} insiders buying" + (f" ({len(insiders)} pass your filters)"
                                                                             if len(insiders) != first["cluster"] else "")),
                          side="Cluster",
                          value=fmt_money(bv), cluster=first["cluster"],
@@ -4239,7 +4364,7 @@ def run_gui() -> None:
                 if i in self.rows:
                     out.append(i)
                 else:
-                    out.extend(self.tree.get_children(i))
+                    out.extend(c for c in self.tree.get_children(i) if c in self.rows)
             return out
 
         def _sel(self) -> list[str]:
@@ -4248,8 +4373,8 @@ def run_gui() -> None:
             for i in self.tree.selection():
                 if i in self.rows:
                     out.append(i)
-                else:
-                    out.extend(self.tree.get_children(i))
+                elif i.startswith("g:"):
+                    out.extend(c for c in self.tree.get_children(i) if c in self.rows)
             return list(dict.fromkeys(out))
 
         def _visible_rows(self) -> list[dict]:
@@ -4304,6 +4429,8 @@ def run_gui() -> None:
             self.order.clear()
             self.clusters.clear()
             self.by_cluster.clear()
+            self.cluster_members.clear()
+            self._member_links.clear()
             self.by_acc.clear()
             self.by_acc_all.clear()
             self.only_ticker = None
@@ -4363,6 +4490,8 @@ def run_gui() -> None:
             iid = self.tree.identify_row(event.y)
             if iid and iid in self.rows:
                 webbrowser.open(self.rows[iid]["link"])
+            elif iid in self._member_links:
+                webbrowser.open(self._member_links[iid])
 
         def _apply_columns(self):
             self.tree["displaycolumns"] = [c[0] for c in COLUMNS if c[0] not in self.hidden_cols]
@@ -4454,6 +4583,9 @@ def run_gui() -> None:
         def open_selected(self, index: bool = False):
             for iid in self._sel()[:10]:
                 webbrowser.open(self.rows[iid]["index_link" if index else "link"])
+            if not index:
+                for iid in [i for i in self.tree.selection() if i in self._member_links][:10]:
+                    webbrowser.open(self._member_links[iid])
 
         def copy_link(self):
             sel = self._sel()

@@ -15,7 +15,7 @@ A Windows desktop app that scans SEC EDGAR Form 4 filings for insider buys and s
 Every push to `main` rebuilds the app on GitHub Actions and replaces the *latest* release.
 
 ## The main screen
-* **Header toolbar:** ★ Insider Buying preset, ▼ Insider Selling preset, Track Record, Back-test, Export CSV and **Theme**. The themes are Light, Dark, Midnight Blue and Sepia (warm). Dark themes also darken the Windows title bar.
+* **Header toolbar:** ★ Insider Buying preset, ▼ Insider Selling preset, ⚖ Lawyers preset, Track Record, Back-test, Export CSV and **Theme**. The themes are Light, Dark, Midnight Blue and Sepia (warm). Dark themes also darken the Windows title bar.
 * **Show / hide settings** (Ctrl+H) collapses the scan settings so the results get the whole window.
 * **Summary cards:** trades shown, open-market buys and sales ($), cluster-buy companies, the best buy score and the strongest sell warning.
 * **View bar**, to reorganize the same results instantly:
@@ -24,7 +24,7 @@ Every push to `main` rebuilds the app on GitHub Actions and replaces the *latest
 |---|---|
 | All trades | Every row, sorted by score (click headers to re-sort) |
 | Top buys / Top sells | Buys ranked by Signal Score / sales ranked by Sell Score |
-| Cluster buys | One expandable group per company where 2+ insiders bought, with the buyers inside |
+| Cluster buys | One expandable group per company where 2+ insiders bought. Buyers that pass your filters come first; everyone else in the cluster follows in grey italics, with the reason they're hidden (under your $ minimum, role not selected, stake too small, routine buyer and so on). Double-click a grey row to open its filing |
 | By company | Every company with net insider $ (buys − sales), with its trades inside |
 | By insider | The week's biggest buyers and sellers by total $, with their trades inside |
 | Largest $ | Biggest trades first |
@@ -93,6 +93,14 @@ The back-test replays SEC's quarterly **Insider Transactions Data Sets**, the of
   * Factor comparisons are simple one-at-a-time differences.
   * The sample is random when there are more signals than the "Max signals" setting.
   * Downloads are kept in `%LOCALAPPDATA%\Form4Scanner\bulk`.
+
+## Lawyers buying and selling
+General counsels and chief legal officers trade rarely and usually in small amounts, so the usual size and cluster filters would hide almost all of their trades. Click **⚖ Lawyers** for a preset that:
+* scans open-market buys **and** sales by legal officers (General Counsel / Chief Legal Officer role) over the **last 90 days**;
+* has **no $ minimum**, no cluster, stake or %-sold requirement, and keeps routine traders, 10b5-1 plan trades, offerings and explained sales;
+* shows **All trades**, strongest score first, so discretionary trades rise to the top and plan or explained trades sink (their scores are capped).
+
+A first 90-day market-wide scan downloads about three times as many filings as a 30-day one; later scans reuse them.
 
 ## Spotting significant insider selling
 Most insider sales are noise: diversification, taxes, buying a house. Research finds that the sales worth noticing are **large relative to the insider's holding** and **discretionary**, meaning not pre-planned and not explained. Click **▼ Insider Selling** for a preset that:
