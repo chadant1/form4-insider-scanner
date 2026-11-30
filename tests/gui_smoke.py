@@ -74,6 +74,22 @@ def mainloop(self, n=0):
         app.search_var.set("sell co"); app._apply_view(); self.update()
         print("SEARCH 'sell co':", len(app._displayed()))
         app.search_var.set("")
+        # Cluster view lists the buyers your filters hide, greyed, with the reason
+        fi = list(app.tree["columns"]).index("flags")
+        app.min_stake_var.set("150"); app.view_var.set("clusters"); app._view_changed(); app._apply_view(); self.update()
+        mem = [(app.tree.item(i, "values")[4], app.tree.item(i, "values")[fi])
+               for grp in app._groups for i in app.tree.get_children(grp) if i.startswith("m:")]
+        print("CLUSTER MEMBERS:", mem)
+        print("GROUP HEADERS:", [app.tree.item(grp, "values")[4] for grp in app._groups])
+        print("EXPORTABLE ROWS (greyed excluded):", len(app._displayed()), all(i in app.rows for i in app._displayed()))
+        shot("2b_cluster_hidden_buyers")
+        app.min_stake_var.set("0"); app._view_changed(); app._apply_view(); self.update()
+        app.apply_legal_preset(); self.update()
+        print("LEGAL:", sorted(r for r, v in app.role_vars.items() if v.get()), sorted(c for c, v in app.code_vars.items() if v.get()),
+              app.min_var.get(), app.from_var.get(), app.to_var.get(), app.excl_plan_var.get(), app.view_var.get())
+        if not app.settings_frame.winfo_ismapped():
+            app.toggle_settings()
+        self.update(); shot("6_legal_preset"); app.toggle_settings(); self.update()
         print("CARDS:", {k: (c["value"].cget("text"), c["detail"].cget("text")) for k, c in app._cards_w.items()})
         app.view_var.set("top_sells"); app._view_mode_changed()
         top = app._displayed()[0]

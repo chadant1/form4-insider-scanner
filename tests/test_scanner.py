@@ -638,6 +638,25 @@ check("market cap = shares x last close", abs(A["mcap"] - 180_000_000) < 1)
 check("50% off 52-week high at buy", abs(A["off_high"] - (-50.0)) < 1e-6)
 check("3-month change before buy", A["chg3m"] is not None and abs(A["chg3m"] - (-50.0)) < 1e-6)
 check("+20% since insider's price", abs(A["since"] - 20.0) < 1e-6)
+
+# every cluster buyer is reported, even ones the $ minimum filters out of the results
+F.Cache.clear_all()
+q = queue.Queue()
+F.Scanner(P(tickers=["SIGL"], codes={"P"}, min_value=400_000), q, threading.Event()).run()
+mrows, members = [], {}
+while not q.empty():
+    _, kind, payload = q.get()
+    if kind == "rows":
+        mrows.extend(payload)
+    elif kind == "cluster_members":
+        members.update(payload)
+mem = {m["insider"]: m for m in members.get(f"{SIG}|P", [])}
+check("cluster members: rows still respect the $ minimum", [r["insider"] for r in mrows] == ["Offering Oscar"])
+check("cluster members: all 3 buyers listed", set(mem) == {"Able Alice", "Alpha Capital Partners LP", "Offering Oscar"})
+check("cluster members: value, link and role kept", abs(mem["Able Alice"]["value"] - 300_000) < 1
+      and mem["Able Alice"]["link"].startswith("https://www.sec.gov/") and "CEO" in mem["Able Alice"]["role"])
+check("cluster members: offering buy marked non-discretionary",
+      not mem["Offering Oscar"]["disc"] and mem["Able Alice"]["disc"])
 check("offering buyer since-buy uses own price ($12 -> $18 = +50%)", abs(C["since"] - 50.0) < 1e-6)
 check("net insider flow 90d", A["net90"]["sell"] == 6_000_000 and A["net90"]["buyers"] == 3 and A["net90"]["sellers"] == 1)
 check("13D in last 90 days (old one ignored)", A["d13"] == 1 and A["d13_last"] == D13[0])
