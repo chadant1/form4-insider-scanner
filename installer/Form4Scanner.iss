@@ -4,7 +4,7 @@
 #define MyAppName "SEC Form 4 Insider Scanner"
 #define MyAppExe "Form4Scanner.exe"
 #ifndef AppVersion
-  #define AppVersion "1.5.2"
+  #define AppVersion "1.6.0"
 #endif
 
 [Setup]
